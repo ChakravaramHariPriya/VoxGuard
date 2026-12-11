@@ -1,0 +1,252 @@
+
+import os
+import json
+from database import initialize_database, save_order, get_connection
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+from google import genai
+
+from validation import validate_order
+
+# Load environment variables
+load_dotenv()
+
+api_key = os.getenv("GEMINI_API_KEY")
+
+if not api_key:
+    raise RuntimeError("GEMINI_API_KEY is missing from .env")
+
+client = genai.Client(api_key=api_key)
+
+# Initialize FastAPI
+app = FastAPI(title="VOXGUARD API")
+# Initialize SQLite database
+initialize_database()
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Request model
+class UserRequest(BaseModel):
+    message: str
+
+
+# Home endpoint
+@app.get("/")
+def home():
+    return {
+        "message": "VOXGUARD backend is running!"
+    }
+
+
+# Health endpoint
+@app.get("/health")
+def health():
+    return {"status": "healthy"}
+
+
+# Gemini chat endpoint
+@app.post("/ask")
+def ask_gemini(request: UserRequest):
+    try:
+        response = client.interactions.create(
+            model="gemini-3.8-flash",
+            input=(
+                "You are VOXGUARD, an intelligent telecom "
+                "service-order assistant. Help employees "
+                "understand and validate service-order requests. "
+                + request.message
+            )
+        )
+
+        return {
+            "status": "success",
+            "reply": response.output_text
+        }
+
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=str(e)
+        )
+
+
+# Order validation endpoint
+@app.post("/validate")
+def validate_service_order(order: dict):
+    try:
+        result = validate_order(order)
+
+        return {
+            "status": "success",
+            "validation_result": result
+        }
+
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=str(e)
+        )
+
+
+# Understand employee order instruction
+@app.post("/understand-order")
+def understand_order(request: UserRequest):
+    try:
+        prompt = f"""
+        You are VOXGUARD, a telecom service-order assistant.
+
+        Extract order details from this employee instruction:
+
+        {request.message}
+
+        Return ONLY a valid JSON object with these keys:
+        {{
+            "customer": null,
+            "country": null,
+            "number_quantity": null,
+            "service_profile": null
+        }}
+
+        Rules:
+        - Extract only information explicitly provided.
+        - Do not invent missing values.
+        - number_quantity must be an integer or null.
+        - Use null for missing values.
+        - Do not include Markdown or explanations.
+        """
+
+        response = client.interactions.create(
+            model="gemini-3.8-flash",
+            input=prompt
+        )
+
+        extracted_order = json.loads(response.output_text)
+
+        # Validate extracted order
+        validation = validate_order(extracted_order)
+
+        # Prepare follow-up questions
+        follow_up_questions = {
+            "country": "Which country should this service order be created for?",
+            "service_profile": "Should I use the Premium or Standard service profile?",
+            "customer": "What is the customer name?",
+            "number_quantity": "How many numbers are required?"
+        }
+
+        questions_to_ask = []
+
+        for error in validation["errors"]:
+            for field, question in follow_up_questions.items():
+                if field in error:
+                    questions_to_ask.append(question)
+
+        return {
+            "status": "success",
+            "extracted_order": extracted_order,
+            "validation_result": validation,
+            "follow_up_questions": questions_to_ask
+        }
+
+    except json.JSONDecodeError:
+        raise HTTPException(
+            status_code=502,
+            detail="Gemini returned an invalid JSON response."
+        )
+
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=str(e)
+        )
+
+
+# Complete order using employee answers
+class CompleteOrderRequest(BaseModel):
+    original_order: dict
+    answers: dict
+
+
+@app.post("/complete-order")
+def complete_order(request: CompleteOrderRequest):
+    try:
+        # Preserve original order
+        completed_order = request.original_order.copy()
+
+        # Add employee answers
+        completed_order.update(request.answers)
+
+        # Validate completed order
+        validation = validate_order(completed_order)
+
+        return {
+            "status": "success",
+            "completed_order": completed_order,
+            "validation_result": validation,
+            "ready_for_approval": validation["valid"]
+        }
+
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=str(e)
+        )
+
+# Approve and save service order
+@app.post("/approve-order")
+def approve_order(order: dict):
+    try:
+        # Validate order before approval
+        validation = validate_order(order)
+
+        if not validation["valid"]:
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "message": "Order cannot be approved.",
+                    "errors": validation["errors"]
+                }
+            )
+
+        # Save approved order in SQLite
+        order_id = save_order(order)
+
+        return {
+            "status": "success",
+            "message": "Order approved and created successfully!",
+            "order_id": order_id,
+            "approved_order": order
+        }
+
+    except HTTPException:
+        raise
+
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=str(e)
+        )
+# View all saved service orders
+@app.get("/orders")
+def get_orders():
+    connection = get_connection()
+    connection.row_factory = __import__("sqlite3").Row
+
+    cursor = connection.cursor()
+    cursor.execute("SELECT * FROM service_orders")
+
+    orders = [dict(row) for row in cursor.fetchall()]
+
+    connection.close()
+
+    return {
+        "status": "success",
+        "total_orders": len(orders),
+        "orders": orders
+    }

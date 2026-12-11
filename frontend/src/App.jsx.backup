@@ -1,0 +1,365 @@
+
+import { useState } from 'react'
+import './App.css'
+
+function App() {
+  const [instruction, setInstruction] = useState('')
+  const [result, setResult] = useState(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [answers, setAnswers] = useState({})
+  const [completedOrder, setCompletedOrder] = useState(null)
+  const [completing, setCompleting] = useState(false)
+
+  const fields = [
+    { key: 'customer', label: 'Customer Name', type: 'text' },
+    { key: 'country', label: 'Country', type: 'select', options: ['France', 'Germany', 'United Kingdom'] },
+    { key: 'number_quantity', label: 'Number Quantity', type: 'number' },
+    { key: 'service_profile', label: 'Service Profile', type: 'select', options: ['Premium', 'Standard'] },
+  ]
+
+  async function understandOrder(e) {
+    e.preventDefault()
+
+    if (!instruction.trim()) return
+
+    setLoading(true)
+    setError('')
+    setResult(null)
+    setAnswers({})
+    setCompletedOrder(null)
+
+    try {
+      const response = await fetch('/api/understand-order', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ message: instruction }),
+      })
+
+      const data = await response.json()
+
+      if (!response.ok) {
+        throw new Error(data.detail || 'Something went wrong.')
+      }
+
+      setResult(data)
+    } catch (err) {
+      setError(err.message || 'Could not connect to VOXGUARD backend.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  async function completeOrder() {
+    setCompleting(true)
+    setError('')
+    setCompletedOrder(null)
+
+    try {
+      const normalizedAnswers = { ...answers }
+
+      if (
+        normalizedAnswers.number_quantity !== undefined &&
+        normalizedAnswers.number_quantity !== ''
+      ) {
+        normalizedAnswers.number_quantity = Number(
+          normalizedAnswers.number_quantity
+        )
+      }
+
+      const response = await fetch('/api/complete-order', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          original_order: result.extracted_order,
+          answers: normalizedAnswers,
+        }),
+      })
+
+      const data = await response.json()
+
+      if (!response.ok) {
+        throw new Error(
+          typeof data.detail === 'string'
+            ? data.detail
+            : JSON.stringify(data.detail)
+        )
+      }
+
+      setCompletedOrder(data)
+    } catch (err) {
+      setError(err.message || 'Could not complete the order.')
+    } finally {
+      setCompleting(false)
+    }
+  }
+
+  const missingFields = result
+    ? fields.filter((field) =>
+        result.validation_result.errors.some((item) =>
+          item.toLowerCase().includes(field.key)
+        )
+      )
+    : []
+
+  return (
+    <div className="app">
+      <aside className="sidebar">
+        <div className="brand">
+          <div className="brand-icon">V</div>
+          <div>
+            <h2>VOXGUARD</h2>
+            <span>INTELLIGENT OPERATIONS</span>
+          </div>
+        </div>
+
+        <div className="nav-label">WORKSPACE</div>
+
+        <nav>
+          <div className="nav-item active">◈ Dashboard</div>
+          <div className="nav-item">◎ Create Order</div>
+          <div className="nav-item">▤ Order History</div>
+          <div className="nav-item">✓ Approvals</div>
+        </nav>
+
+        <div className="sidebar-bottom">
+          <div className="status-dot"></div>
+          <span>System ready</span>
+          <small>v1.0.0</small>
+        </div>
+      </aside>
+
+      <main className="main-content">
+        <header className="topbar">
+          <div>
+            <span className="breadcrumb">Workspace / Dashboard</span>
+            <h1>Operations Dashboard</h1>
+          </div>
+
+          <div className="user-profile">
+            <div className="avatar">HP</div>
+            <div>
+              <strong>Operations User</strong>
+              <span>Service Desk</span>
+            </div>
+          </div>
+        </header>
+
+        <section className="welcome">
+          <div>
+            <span className="eyebrow">AI-POWERED WORKFLOW ASSISTANT</span>
+            <h2>Welcome to VOXGUARD</h2>
+            <p>
+              Create, validate and manage telecom service orders
+              using natural language.
+            </p>
+          </div>
+          <div className="welcome-symbol">✳</div>
+        </section>
+
+        <section className="stats">
+          <div className="stat-card">
+            <span>Total Orders</span>
+            <h2>01</h2>
+            <small>Demo environment</small>
+          </div>
+
+          <div className="stat-card">
+            <span>Pending Approvals</span>
+            <h2>00</h2>
+            <small>Awaiting review</small>
+          </div>
+
+          <div className="stat-card">
+            <span>System Status</span>
+            <h2 className="online">Online</h2>
+            <small>Backend connected when running</small>
+          </div>
+        </section>
+
+        <section className="workspace">
+          <div className="section-heading">
+            <div>
+              <span className="eyebrow">NEW SERVICE REQUEST</span>
+              <h2>Create a service order</h2>
+              <p>Describe the order in your own words.</p>
+            </div>
+            <span className="ai-badge">✦ Gemini AI</span>
+          </div>
+
+          <form onSubmit={understandOrder}>
+            <label htmlFor="instruction">Order instruction</label>
+
+            <textarea
+              id="instruction"
+              value={instruction}
+              onChange={(e) => setInstruction(e.target.value)}
+              placeholder="Example: Create a new service order for ABC customer in France for 100 numbers with Premium profile..."
+              rows="5"
+            />
+
+            <div className="form-footer">
+              <span>VOXGUARD will identify missing information.</span>
+
+              <button
+                type="submit"
+                disabled={loading || !instruction.trim()}
+              >
+                {loading ? 'Processing...' : '✦ Analyze Order'}
+              </button>
+            </div>
+          </form>
+
+          {error && <div className="error-message">{error}</div>}
+
+          {result && (
+            <div className="result-panel">
+              <h3>Order Analysis</h3>
+
+              <div className="order-details">
+                {fields.map((field) => (
+                  <div className="detail" key={field.key}>
+                    <span>{field.label}</span>
+                    <strong>
+                      {result.extracted_order[field.key] ?? 'Missing'}
+                    </strong>
+                  </div>
+                ))}
+              </div>
+
+              <h3>Validation</h3>
+
+              <p>
+                {result.validation_result.valid
+                  ? '✓ Order passed validation.'
+                  : '⚠ Additional information or corrections required.'}
+              </p>
+
+              {result.validation_result.errors.map((item, index) => (
+                <p className="error-message" key={index}>
+                  {item}
+                </p>
+              ))}
+
+              {result.follow_up_questions?.length > 0 && (
+                <>
+                  <h3>Information Required</h3>
+
+                  {result.follow_up_questions.map((question, index) => (
+                    <p key={index}>• {question}</p>
+                  ))}
+                </>
+              )}
+
+              {missingFields.length > 0 && (
+                <div className="correction-section">
+                  <h3>Complete Missing Information</h3>
+                  <p>
+                    Please provide or correct the following details
+                    before continuing.
+                  </p>
+
+                  {missingFields.map((field) => (
+                    <div className="form-field" key={field.key}>
+                      <label htmlFor={field.key}>{field.label}</label>
+
+                      {field.type === 'select' ? (
+                        <select
+                          id={field.key}
+                          value={answers[field.key] || ''}
+                          onChange={(e) =>
+                            setAnswers({
+                              ...answers,
+                              [field.key]: e.target.value,
+                            })
+                          }
+                        >
+                          <option value="">Select {field.label}</option>
+                          {field.options.map((option) => (
+                            <option key={option} value={option}>
+                              {option}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          id={field.key}
+                          type={field.type}
+                          min={field.type === 'number' ? 1 : undefined}
+                          value={answers[field.key] ?? ''}
+                          onChange={(e) =>
+                            setAnswers({
+                              ...answers,
+                              [field.key]: e.target.value,
+                            })
+                          }
+                          placeholder={`Enter ${field.label.toLowerCase()}`}
+                        />
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {!completedOrder && (
+                <button
+                  type="button"
+                  onClick={completeOrder}
+                  disabled={completing}
+                >
+                  {completing
+                    ? 'Validating...'
+                    : 'Complete & Validate Order'}
+                </button>
+              )}
+
+              {completedOrder && (
+                <div className="completion-section">
+                  <h3>Completed Order</h3>
+
+                  {Object.entries(completedOrder.completed_order).map(
+                    ([key, value]) => (
+                      <div className="detail" key={key}>
+                        <span>{key.replaceAll('_', ' ')}</span>
+                        <strong>{value}</strong>
+                      </div>
+                    )
+                  )}
+
+                  {completedOrder.validation_result.valid ? (
+                    <p className="success-message">
+                      ✓ All demo validations passed. Ready for approval!
+                    </p>
+                  ) : (
+                    <>
+                      <p className="error-message">
+                        Order still requires corrections.
+                      </p>
+                      {completedOrder.validation_result.errors.map(
+                        (item, index) => (
+                          <p className="error-message" key={index}>
+                            {item}
+                          </p>
+                        )
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+
+        <footer>
+          VOXGUARD © 2026 · Intelligent Workflow Validation Agent
+        </footer>
+      </main>
+    </div>
+  )
+}
+
+export default App
